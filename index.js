@@ -1,10 +1,7 @@
-
 require("dotenv").config();
 
 const express = require("express");
 const cors = require("cors");
-const fs = require("fs");
-const path = require("path");
 
 const {
   MongoClient,
@@ -55,18 +52,28 @@ const categoriesCollection = db.collection("categories");
 
 // ==================== FIREBASE ADMIN ====================
 
-const serviceAccountPath = path.join(
-  __dirname,
-  "firebase-admin-service-key.json"
-);
+if (!process.env.FB_SERVICE_KEY) {
+  throw new Error("FB_SERVICE_KEY is missing from .env");
+}
 
-if (!fs.existsSync(serviceAccountPath)) {
-  throw new Error("firebase-admin-service-key.json file not found");
+let serviceAccount;
+
+try {
+  const decodedKey = Buffer.from(
+    process.env.FB_SERVICE_KEY,
+    "base64"
+  ).toString("utf8");
+
+  serviceAccount = JSON.parse(decodedKey);
+} catch (error) {
+  throw new Error(
+    "FB_SERVICE_KEY is not a valid Base64-encoded service account JSON"
+  );
 }
 
 if (!getApps().length) {
   initializeApp({
-    credential: cert(require(serviceAccountPath)),
+    credential: cert(serviceAccount),
   });
 }
 
@@ -485,7 +492,12 @@ app.get(
         );
       }
 
-      console.log("Authority filter query:", req.query, "Mongo filter:", filter);
+      console.log(
+        "Authority filter query:",
+        req.query,
+        "Mongo filter:",
+        filter
+      );
 
       const complaints = await complaintsCollection
         .find(filter)
@@ -843,7 +855,10 @@ app.post(
       const cleanName = name.trim();
 
       const existingCategory = await categoriesCollection.findOne({
-        name: { $regex: `^${escapeRegex(cleanName)}$`, $options: "i" },
+        name: {
+          $regex: `^${escapeRegex(cleanName)}$`,
+          $options: "i",
+        },
       });
 
       if (existingCategory) {
@@ -1128,41 +1143,34 @@ app.use((error, req, res, next) => {
 
 // ==================== START SERVER ====================
 
-const run = async () => {
+
+const ensureIndexes = async () => {
   try {
-    await client.connect();
+    await usersCollection.createIndex(
+      { firebaseUid: 1 },
+      { unique: true }
+    );
 
-    console.log("MongoDB Connected");
+    await complaintsCollection.createIndex({
+      userId: 1,
+      createdAt: -1,
+    });
 
-    try {
-      await usersCollection.createIndex(
-        { firebaseUid: 1 },
-        { unique: true }
-      );
-
-      await complaintsCollection.createIndex({
-        userId: 1,
-        createdAt: -1,
-      });
-
-      await notificationsCollection.createIndex({
-        userId: 1,
-        createdAt: -1,
-      });
-    } catch (error) {
-      console.warn("Index warning:", error.message);
-    }
-
-    app.listen(PORT, () => {
-      console.log(
-        `CivicHelp Backend running on port ${PORT}`
-      );
+    await notificationsCollection.createIndex({
+      userId: 1,
+      createdAt: -1,
     });
   } catch (error) {
-    console.error("Server startup error:", error);
-
-    process.exit(1);
+    console.warn("Index warning:", error.message);
   }
 };
 
-run();
+if (!process.env.VERCEL) {
+  ensureIndexes().then(() => {
+    app.listen(PORT, () => {
+      console.log(`CivicHelp Backend running on port ${PORT}`);
+    });
+  });
+}
+
+module.exports = app;
