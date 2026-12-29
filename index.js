@@ -79,6 +79,9 @@ const sendError = (res, status, message) =>
     message,
   });
 
+const escapeRegex = (value) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 // Owner IDs
 const ownerIds = (req) => [
   req.decoded.uid,
@@ -93,6 +96,8 @@ const isOwnerOf = (doc, req) =>
 
 // ==================== IMAGE URL VALIDATION ====================
 
+// Accept any valid HTTPS image URL format.
+// Hosting domain is not restricted.
 const isValidImageURL = (value) => {
   if (typeof value !== "string" || !value.trim()) {
     return false;
@@ -444,6 +449,203 @@ app.get("/api/complaints/map", auth, async (req, res) => {
   }
 });
 
+// ==================== AUTHORITY ROUTES ====================
+
+// Get all complaints for Authority
+app.get(
+  "/api/authority/complaints",
+  auth,
+  verifyRole("authority"),
+  async (req, res) => {
+    try {
+      const { status, category } = req.query;
+
+      const filter = {};
+
+      if (
+        typeof status === "string" &&
+        status.trim() &&
+        status !== "All"
+      ) {
+        filter.status = new RegExp(
+          `^${escapeRegex(status.trim())}$`,
+          "i"
+        );
+      }
+
+      if (
+        typeof category === "string" &&
+        category.trim() &&
+        category !== "All"
+      ) {
+        filter.category = new RegExp(
+          `^${escapeRegex(category.trim())}$`,
+          "i"
+        );
+      }
+
+      console.log("Authority filter query:", req.query, "Mongo filter:", filter);
+
+      const complaints = await complaintsCollection
+        .find(filter)
+        .sort({ createdAt: -1 })
+        .toArray();
+
+      res.json({
+        success: true,
+        complaints,
+      });
+    } catch (error) {
+      console.error("Authority complaints error:", error);
+
+      sendError(res, 500, "Failed to load complaints");
+    }
+  }
+);
+
+// Get Authority Dashboard Statistics
+app.get(
+  "/api/authority/dashboard",
+  auth,
+  verifyRole("authority"),
+  async (req, res) => {
+    try {
+      const [
+        total,
+        submitted,
+        underReview,
+        inProgress,
+        resolved,
+        rejected,
+      ] = await Promise.all([
+        complaintsCollection.countDocuments({}),
+        complaintsCollection.countDocuments({
+          status: "Submitted",
+        }),
+        complaintsCollection.countDocuments({
+          status: "Under Review",
+        }),
+        complaintsCollection.countDocuments({
+          status: "In Progress",
+        }),
+        complaintsCollection.countDocuments({
+          status: "Resolved",
+        }),
+        complaintsCollection.countDocuments({
+          status: "Rejected",
+        }),
+      ]);
+
+      res.json({
+        success: true,
+        stats: {
+          total,
+          submitted,
+          underReview,
+          inProgress,
+          resolved,
+          rejected,
+        },
+      });
+    } catch (error) {
+      console.error("Authority dashboard error:", error);
+
+      sendError(res, 500, "Failed to load dashboard");
+    }
+  }
+);
+
+// Update Complaint Status
+app.patch(
+  "/api/authority/complaints/:id/status",
+  auth,
+  verifyRole("authority"),
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { status, progressMessage } = req.body || {};
+
+      if (!ObjectId.isValid(id)) {
+        return sendError(res, 400, "Invalid complaint ID");
+      }
+
+      const allowedStatuses = [
+        "Submitted",
+        "Under Review",
+        "In Progress",
+        "Resolved",
+        "Rejected",
+      ];
+
+      if (!allowedStatuses.includes(status)) {
+        return sendError(res, 400, "Invalid complaint status");
+      }
+
+      if (
+        typeof progressMessage !== "string" ||
+        !progressMessage.trim()
+      ) {
+        return sendError(
+          res,
+          400,
+          "Progress message is required"
+        );
+      }
+
+      const complaint = await complaintsCollection.findOne({
+        _id: new ObjectId(id),
+      });
+
+      if (!complaint) {
+        return sendError(res, 404, "Complaint not found");
+      }
+
+      const updatedAt = new Date();
+
+      const progressUpdate = {
+        status,
+        message: progressMessage.trim(),
+        updatedBy: req.currentUser.email,
+        updatedAt,
+      };
+
+      await complaintsCollection.updateOne(
+        { _id: new ObjectId(id) },
+        {
+          $set: {
+            status,
+            updatedAt,
+          },
+          $push: {
+            progressUpdates: progressUpdate,
+          },
+        }
+      );
+
+      await notificationsCollection.insertOne({
+        userId: complaint.userId,
+        complaintId: id,
+        title: "Complaint Status Updated",
+        message: progressMessage.trim(),
+        status,
+        isRead: false,
+        createdAt: updatedAt,
+      });
+
+      res.json({
+        success: true,
+        message: "Complaint updated successfully",
+        status,
+        progressUpdate,
+      });
+    } catch (error) {
+      console.error("Update complaint error:", error);
+
+      sendError(res, 500, "Failed to update complaint");
+    }
+  }
+);
+
 // ==================== PUBLIC CATEGORIES ====================
 
 // Get all categories for Citizens
@@ -483,7 +685,9 @@ app.get("/api/complaints/:id", auth, async (req, res) => {
       return sendError(res, 404, "Complaint not found");
     }
 
-    if (!isOwnerOf(complaint, req)) {
+    const isStaff = ["authority"].includes(req.currentUser.role);
+
+    if (!isOwnerOf(complaint, req) && !isStaff) {
       return sendError(res, 403, "Access denied");
     }
 
