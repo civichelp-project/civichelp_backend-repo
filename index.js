@@ -725,6 +725,63 @@ app.get(
   }
 );
 
+// ==================== ADMIN MANAGE COMPLAINTS ====================
+
+// Get all complaints for Admin
+app.get(
+  "/api/admin/complaints",
+  auth,
+  verifyRole("admin"),
+  async (req, res) => {
+    try {
+      const { status, category, search } = req.query;
+
+      const filter = {};
+
+      if (status && status !== "All") {
+        filter.status = new RegExp(
+          `^${escapeRegex(status.trim())}$`,
+          "i"
+        );
+      }
+
+      if (category && category !== "All") {
+        filter.category = new RegExp(
+          `^${escapeRegex(category.trim())}$`,
+          "i"
+        );
+      }
+
+      if (search && search.trim()) {
+        const searchRegex = new RegExp(
+          escapeRegex(search.trim()),
+          "i"
+        );
+
+        filter.$or = [
+          { title: searchRegex },
+          { userEmail: searchRegex },
+          { location: searchRegex },
+        ];
+      }
+
+      const complaints = await complaintsCollection
+        .find(filter)
+        .sort({ createdAt: -1 })
+        .toArray();
+
+      res.json({
+        success: true,
+        complaints,
+      });
+    } catch (error) {
+      console.error("Admin complaints error:", error);
+
+      sendError(res, 500, "Failed to load complaints");
+    }
+  }
+);
+
 // ==================== PUBLIC CATEGORIES ====================
 
 // Get all categories for Citizens
@@ -744,6 +801,108 @@ app.get("/api/categories", async (req, res) => {
     sendError(res, 500, "Failed to load categories");
   }
 });
+
+// ==================== ADMIN MANAGE CATEGORIES ====================
+
+// Get all categories
+app.get(
+  "/api/admin/categories",
+  auth,
+  verifyRole("admin"),
+  async (req, res) => {
+    try {
+      const categories = await categoriesCollection
+        .find({})
+        .sort({ createdAt: -1 })
+        .toArray();
+
+      res.json({
+        success: true,
+        categories,
+      });
+    } catch (error) {
+      console.error("Get categories error:", error);
+      sendError(res, 500, "Failed to load categories");
+    }
+  }
+);
+
+// Add new category
+app.post(
+  "/api/admin/categories",
+  auth,
+  verifyRole("admin"),
+  async (req, res) => {
+    try {
+      const { name } = req.body || {};
+
+      if (typeof name !== "string" || !name.trim()) {
+        return sendError(res, 400, "Category name is required");
+      }
+
+      const cleanName = name.trim();
+
+      const existingCategory = await categoriesCollection.findOne({
+        name: { $regex: `^${escapeRegex(cleanName)}$`, $options: "i" },
+      });
+
+      if (existingCategory) {
+        return sendError(res, 409, "Category already exists");
+      }
+
+      const category = {
+        name: cleanName,
+        createdAt: new Date(),
+      };
+
+      const result = await categoriesCollection.insertOne(category);
+
+      res.status(201).json({
+        success: true,
+        message: "Category added successfully",
+        category: {
+          ...category,
+          _id: result.insertedId,
+        },
+      });
+    } catch (error) {
+      console.error("Add category error:", error);
+      sendError(res, 500, "Failed to add category");
+    }
+  }
+);
+
+// Delete category
+app.delete(
+  "/api/admin/categories/:id",
+  auth,
+  verifyRole("admin"),
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+
+      if (!ObjectId.isValid(id)) {
+        return sendError(res, 400, "Invalid category ID");
+      }
+
+      const result = await categoriesCollection.deleteOne({
+        _id: new ObjectId(id),
+      });
+
+      if (!result.deletedCount) {
+        return sendError(res, 404, "Category not found");
+      }
+
+      res.json({
+        success: true,
+        message: "Category deleted successfully",
+      });
+    } catch (error) {
+      console.error("Delete category error:", error);
+      sendError(res, 500, "Failed to delete category");
+    }
+  }
+);
 
 // ==================== ADMIN MANAGE AUTHORITIES ====================
 
@@ -878,7 +1037,7 @@ app.delete(
     } catch (error) {
       console.error("Delete error:", error);
 
-      sendError(500, "Failed to delete complaint");
+      sendError(res, 500, "Failed to delete complaint");
     }
   }
 );
