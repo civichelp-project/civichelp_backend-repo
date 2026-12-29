@@ -1,3 +1,4 @@
+
 require("dotenv").config();
 
 const express = require("express");
@@ -646,6 +647,84 @@ app.patch(
   }
 );
 
+// ==================== ADMIN DASHBOARD ====================
+
+// Get Admin Dashboard Statistics
+app.get(
+  "/api/admin/dashboard-stats",
+  auth,
+  verifyRole("admin"),
+  async (req, res) => {
+    try {
+      const [
+        totalUsers,
+        totalComplaints,
+        pendingComplaints,
+        resolvedComplaints,
+      ] = await Promise.all([
+        usersCollection.countDocuments({}),
+
+        complaintsCollection.countDocuments({}),
+
+        complaintsCollection.countDocuments({
+          status: {
+            $in: ["Submitted", "Under Review", "In Progress"],
+          },
+        }),
+
+        complaintsCollection.countDocuments({
+          status: "Resolved",
+        }),
+      ]);
+
+      res.json({
+        success: true,
+        totalUsers,
+        totalComplaints,
+        pendingComplaints,
+        resolvedComplaints,
+      });
+    } catch (error) {
+      console.error("Admin dashboard error:", error);
+
+      sendError(res, 500, "Failed to load admin dashboard");
+    }
+  }
+);
+
+// ==================== ADMIN MANAGE USERS ====================
+
+// Get all registered users for Admin
+app.get(
+  "/api/admin/users",
+  auth,
+  verifyRole("admin"),
+  async (req, res) => {
+    try {
+      const users = await usersCollection
+        .find({})
+        .project({
+          name: 1,
+          email: 1,
+          photoURL: 1,
+          role: 1,
+          createdAt: 1,
+        })
+        .sort({ createdAt: -1 })
+        .toArray();
+
+      res.json({
+        success: true,
+        users,
+      });
+    } catch (error) {
+      console.error("Admin users error:", error);
+
+      sendError(res, 500, "Failed to load users");
+    }
+  }
+);
+
 // ==================== PUBLIC CATEGORIES ====================
 
 // Get all categories for Citizens
@@ -666,6 +745,63 @@ app.get("/api/categories", async (req, res) => {
   }
 });
 
+// ==================== ADMIN MANAGE AUTHORITIES ====================
+
+// Update user role: Citizen <-> Authority
+app.patch(
+  "/api/admin/users/:id/role",
+  auth,
+  verifyRole("admin"),
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { role } = req.body || {};
+
+      if (!ObjectId.isValid(id)) {
+        return sendError(res, 400, "Invalid user ID");
+      }
+
+      // Admin role cannot be assigned or changed from this route
+      if (!["citizen", "authority"].includes(role)) {
+        return sendError(res, 400, "Invalid role");
+      }
+
+      const user = await usersCollection.findOne({
+        _id: new ObjectId(id),
+      });
+
+      if (!user) {
+        return sendError(res, 404, "User not found");
+      }
+
+      if (user.role === "admin") {
+        return sendError(res, 403, "Admin role cannot be changed");
+      }
+
+      await usersCollection.updateOne(
+        { _id: new ObjectId(id) },
+        {
+          $set: {
+            role,
+            updatedAt: new Date(),
+          },
+        }
+      );
+
+      res.json({
+        success: true,
+        message:
+          role === "authority"
+            ? "Authority assigned successfully"
+            : "Authority role removed successfully",
+      });
+    } catch (error) {
+      console.error("Update user role error:", error);
+      sendError(res, 500, "Failed to update user role");
+    }
+  }
+);
+
 // ==================== GET SINGLE COMPLAINT ====================
 
 // Get single complaint
@@ -685,7 +821,10 @@ app.get("/api/complaints/:id", auth, async (req, res) => {
       return sendError(res, 404, "Complaint not found");
     }
 
-    const isStaff = ["authority"].includes(req.currentUser.role);
+    const isStaff = [
+      "authority",
+      "admin",
+    ].includes(req.currentUser.role);
 
     if (!isOwnerOf(complaint, req) && !isStaff) {
       return sendError(res, 403, "Access denied");
@@ -739,7 +878,7 @@ app.delete(
     } catch (error) {
       console.error("Delete error:", error);
 
-      sendError(res, 500, "Failed to delete complaint");
+      sendError(500, "Failed to delete complaint");
     }
   }
 );
